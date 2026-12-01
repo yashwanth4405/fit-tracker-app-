@@ -1,14 +1,11 @@
+import { supabase } from '../lib/supabaseClient';
 import { useState, useRef } from 'react';
-import { auth, db, handleFirestoreError, OperationType } from '../firebase';
-import { doc, updateDoc } from 'firebase/firestore';
-import { signOut } from 'firebase/auth';
 import { motion, AnimatePresence } from 'motion/react';
 import { format } from 'date-fns';
-import { 
+import {
+  LogOut,
   User, 
   Bell, 
-  LogOut, 
-  ChevronRight, 
   Scale, 
   Ruler, 
   Target, 
@@ -19,22 +16,24 @@ import {
   Camera,
   X,
   Edit2,
-  Plus,
   Upload
 } from 'lucide-react';
 import { cn } from '../lib/utils';
 
 export default function Settings({ userData }: { userData: any }) {
+  const [profileData, setProfileData] = useState(userData);
   const [loading, setLoading] = useState(false);
-  const [reminderTime, setReminderTime] = useState(userData.reminderTime || '08:00');
-  const [notificationsEnabled, setNotificationsEnabled] = useState(true);
+  const [reminderTime, setReminderTime] = useState(profileData.reminderTime || '08:00');
+  const [notificationsEnabled, setNotificationsEnabled] = useState(() => {
+    return localStorage.getItem('habitflow_notifications_enabled') !== 'false';
+  });
   
   const [isEditingProfile, setIsEditingProfile] = useState(false);
   const [editData, setEditData] = useState({
-    name: userData.name || '',
-    weight: userData.weight || '',
-    height: userData.height || '',
-    goal: userData.goal || ''
+    name: profileData.name || '',
+    weight: profileData.weight || '',
+    height: profileData.height || '',
+    goal: profileData.goal || ''
   });
 
   const [showCamera, setShowCamera] = useState(false);
@@ -73,15 +72,65 @@ export default function Settings({ userData }: { userData: any }) {
     }
   };
 
+  const publishProfileUpdate = (updates: Record<string, any>) => {
+    const updatedProfile = { ...profileData, ...updates };
+    localStorage.setItem('habitflow_user_profile', JSON.stringify(updatedProfile));
+    setProfileData(updatedProfile);
+    window.dispatchEvent(
+      new CustomEvent('habitflow-profile-updated', { detail: updatedProfile })
+    );
+  };
+
+  const getSignedPhotoUrl = async (photoPath: string) => {
+    const { data, error } = await supabase.storage
+      .from('habitflow-photos')
+      .createSignedUrl(photoPath, 60 * 60);
+    if (error) throw error;
+    return data.signedUrl;
+  };
+
+  const uploadProfilePhoto = async (file: File) => {
+    const { data: { user }, error: userError } = await supabase.auth.getUser();
+    if (userError || !user) throw userError || new Error('Please log in again.');
+
+    if (!file.type.startsWith('image/')) {
+      throw new Error('Please select an image file.');
+    }
+    if (file.size > 5 * 1024 * 1024) {
+      throw new Error('Please choose an image smaller than 5 MB.');
+    }
+
+    const extension = file.name.split('.').pop()?.replace(/[^a-zA-Z0-9]/g, '') || 'jpg';
+    const photoPath = `${user.id}/profile/${crypto.randomUUID()}.${extension}`;
+
+    const { error: uploadError } = await supabase.storage
+      .from('habitflow-photos')
+      .upload(photoPath, file, { contentType: file.type, upsert: false });
+    if (uploadError) throw uploadError;
+
+    const { error: updateError } = await supabase
+      .from('profiles')
+      .update({ photo_path: photoPath })
+      .eq('user_id', user.id);
+    if (updateError) throw updateError;
+
+    const photoUrl = await getSignedPhotoUrl(photoPath);
+    publishProfileUpdate({ photoUrl, photoPath });
+  };
+
   const handleUpdateProfilePhoto = async (photoUrl: string) => {
-    if (!auth.currentUser) return;
     setLoading(true);
-    const path = `users/${auth.currentUser.uid}`;
     try {
-      await updateDoc(doc(db, 'users', auth.currentUser.uid), { photoUrl });
+      const response = await fetch(photoUrl);
+      const blob = await response.blob();
+      const photoFile = new File([blob], `profile-${Date.now()}.jpg`, {
+        type: blob.type || 'image/jpeg'
+      });
+      await uploadProfilePhoto(photoFile);
       stopCamera();
     } catch (err) {
-      handleFirestoreError(err, OperationType.UPDATE, path);
+      console.error('Unable to save profile photo:', err);
+      alert(err instanceof Error ? err.message : 'Could not save the photo.');
     } finally {
       setLoading(false);
     }
@@ -89,72 +138,111 @@ export default function Settings({ userData }: { userData: any }) {
 
   const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
-    if (!file || !auth.currentUser) return;
+    if (!file) return;
 
     setLoading(true);
-    const path = `users/${auth.currentUser.uid}`;
     try {
-      const reader = new FileReader();
-      reader.onloadend = async () => {
-        try {
-          const base64String = reader.result as string;
-          await updateDoc(doc(db, 'users', auth.currentUser!.uid), {
-            photoUrl: base64String
-          });
-          setLoading(false);
-        } catch (err) {
-          handleFirestoreError(err, OperationType.UPDATE, path);
-          setLoading(false);
-        }
-      };
-      reader.readAsDataURL(file);
+      await uploadProfilePhoto(file);
     } catch (err) {
-      handleFirestoreError(err, OperationType.UPDATE, path);
+      console.error('Unable to save uploaded photo:', err);
+      alert(err instanceof Error ? err.message : 'Could not save the photo.');
+    } finally {
       setLoading(false);
+      e.target.value = '';
     }
   };
 
   const handleUpdateProfile = async () => {
-    if (!auth.currentUser) return;
+    const weight = Number.parseFloat(editData.weight.toString());
+    const height = Number.parseFloat(editData.height.toString());
+
+    if (!editData.name.trim() || !Number.isFinite(weight) || !Number.isFinite(height)) {
+      alert('Please enter a name, valid weight, and valid height.');
+      return;
+    }
+
     setLoading(true);
-    const path = `users/${auth.currentUser.uid}`;
     try {
-      await updateDoc(doc(db, 'users', auth.currentUser.uid), {
-        name: editData.name,
-        weight: parseFloat(editData.weight.toString()),
-        height: parseFloat(editData.height.toString()),
+      const { data: { user }, error: userError } = await supabase.auth.getUser();
+      if (userError || !user) throw userError || new Error('Please log in again.');
+
+      const { error } = await supabase
+        .from('profiles')
+        .update({
+          name: editData.name.trim(),
+          weight,
+          height,
+          goal: editData.goal
+        })
+        .eq('user_id', user.id);
+      if (error) throw error;
+
+      publishProfileUpdate({
+        name: editData.name.trim(),
+        weight,
+        height,
         goal: editData.goal
       });
       setIsEditingProfile(false);
     } catch (err) {
-      handleFirestoreError(err, OperationType.UPDATE, path);
+      console.error('Unable to update profile:', err);
+      alert(err instanceof Error ? `Could not save your changes: ${err.message}` : 'Could not save your changes.');
     } finally {
       setLoading(false);
     }
   };
 
   const handleUpdateReminder = async () => {
-    if (!auth.currentUser) return;
     setLoading(true);
-    const path = `users/${auth.currentUser.uid}`;
     try {
-      await updateDoc(doc(db, 'users', auth.currentUser.uid), {
-        reminderTime
-      });
+      const { data: { user }, error: userError } = await supabase.auth.getUser();
+      if (userError || !user) throw userError || new Error('Please log in again.');
+
+      const { error } = await supabase
+        .from('profiles')
+        .update({ reminder_time: reminderTime })
+        .eq('user_id', user.id);
+      if (error) throw error;
+
+      publishProfileUpdate({ reminderTime });
     } catch (err) {
-      handleFirestoreError(err, OperationType.UPDATE, path);
+      console.error('Unable to save reminder time:', err);
+      alert(err instanceof Error ? `Could not save the reminder time: ${err.message}` : 'Could not save the reminder time.');
     } finally {
       setLoading(false);
     }
   };
 
-  const handleLogout = async () => {
-    try {
-      await signOut(auth);
-    } catch (err) {
-      console.error(err);
-    }
+  const handleNotificationToggle = () => {
+    setNotificationsEnabled((enabled) => {
+      const nextValue = !enabled;
+      localStorage.setItem('habitflow_notifications_enabled', String(nextValue));
+      return nextValue;
+    });
   };
+
+const handleLogout = async () => {
+  const confirmed = window.confirm(
+    'Are you sure you want to log out? Your profile and habits will be saved.'
+  );
+
+  if (!confirmed) return;
+
+  setLoading(true);
+
+  try {
+    const { error } = await supabase.auth.signOut();
+
+    if (error) {
+      throw error;
+    }
+  } catch (error) {
+    console.error('Logout failed:', error);
+    alert('Unable to log out. Please try again.');
+  } finally {
+    setLoading(false);
+  }
+};
 
   const formatHeight = (val: number, unit: string) => {
     if (!val) return 'None';
@@ -189,10 +277,10 @@ export default function Settings({ userData }: { userData: any }) {
           <div className="flex items-center gap-4">
             <div className="relative group">
               <div className="w-20 h-20 bg-zinc-800 rounded-full flex items-center justify-center text-white text-2xl font-bold shadow-lg overflow-hidden border border-zinc-700">
-                {userData.photoUrl ? (
-                  <img src={userData.photoUrl} alt="Profile" className="w-full h-full object-cover" />
+                {profileData.photoUrl ? (
+                  <img src={profileData.photoUrl} alt="Profile" className="w-full h-full object-cover" />
                 ) : (
-                  userData.name?.[0]?.toUpperCase() || <User className="w-10 h-10 text-zinc-600" />
+                  profileData.name?.[0]?.toUpperCase() || <User className="w-10 h-10 text-zinc-600" />
                 )}
               </div>
               <div className="absolute -bottom-1 -right-1 flex gap-1">
@@ -221,12 +309,12 @@ export default function Settings({ userData }: { userData: any }) {
                   className="w-full bg-zinc-950 border border-zinc-800 rounded-xl px-4 py-2 text-sm text-white focus:outline-none focus:border-blue-500"
                 />
               ) : (
-                <h4 className="text-xl font-bold text-white">{userData.name || 'User'}</h4>
+                <h4 className="text-xl font-bold text-white">{profileData.name || 'User'}</h4>
               )}
               <p className="text-zinc-500 text-[10px] mt-1 uppercase tracking-widest font-bold flex flex-col">
-                <span>Member since {userData.createdAt ? format(new Date(userData.createdAt), 'MMMM yyyy') : '2024'}</span>
-                {userData.createdAt && (
-                  <span className="text-zinc-600 mt-0.5">Joined {format(new Date(userData.createdAt), 'h:mm a')}</span>
+                <span>Member since {profileData.createdAt ? format(new Date(profileData.createdAt), 'MMMM yyyy') : '2024'}</span>
+                {profileData.createdAt && (
+                  <span className="text-zinc-600 mt-0.5">Joined {format(new Date(profileData.createdAt), 'h:mm a')}</span>
                 )}
               </p>
             </div>
@@ -236,7 +324,7 @@ export default function Settings({ userData }: { userData: any }) {
             <div className="space-y-4 pt-4 border-t border-zinc-800">
               <div className="grid grid-cols-2 gap-4">
                 <div className="space-y-1.5">
-                  <label className="text-[10px] font-bold text-zinc-500 uppercase tracking-wider ml-1">Weight ({userData.weightUnit || 'kg'})</label>
+                  <label className="text-[10px] font-bold text-zinc-500 uppercase tracking-wider ml-1">Weight ({profileData.weightUnit || 'kg'})</label>
                   <input 
                     type="number"
                     value={editData.weight}
@@ -245,7 +333,7 @@ export default function Settings({ userData }: { userData: any }) {
                   />
                 </div>
                 <div className="space-y-1.5">
-                  <label className="text-[10px] font-bold text-zinc-500 uppercase tracking-wider ml-1">Height ({userData.heightUnit || 'cm'})</label>
+                  <label className="text-[10px] font-bold text-zinc-500 uppercase tracking-wider ml-1">Height ({profileData.heightUnit || 'cm'})</label>
                   <input 
                     type="number"
                     value={editData.height}
@@ -273,9 +361,9 @@ export default function Settings({ userData }: { userData: any }) {
             </div>
           ) : (
             <div className="grid grid-cols-3 gap-4 pt-4 border-t border-zinc-800">
-              <ProfileStat icon={<Scale className="w-4 h-4" />} label="Weight" value={`${userData.weight}${userData.weightUnit || 'kg'}`} />
-              <ProfileStat icon={<Ruler className="w-4 h-4" />} label="Height" value={formatHeight(userData.height, userData.heightUnit || 'cm')} />
-              <ProfileStat icon={<Target className="w-4 h-4" />} label="Goal" value={userData.goal || 'None'} />
+              <ProfileStat icon={<Scale className="w-4 h-4" />} label="Weight" value={`${profileData.weight}${profileData.weightUnit || 'kg'}`} />
+              <ProfileStat icon={<Ruler className="w-4 h-4" />} label="Height" value={formatHeight(profileData.height, profileData.heightUnit || 'cm')} />
+              <ProfileStat icon={<Target className="w-4 h-4" />} label="Goal" value={profileData.goal || 'None'} />
             </div>
           )}
         </div>
@@ -329,7 +417,7 @@ export default function Settings({ userData }: { userData: any }) {
               </div>
             </div>
             <button 
-              onClick={() => setNotificationsEnabled(!notificationsEnabled)}
+              onClick={handleNotificationToggle}
               className={cn(
                 "w-12 h-6 rounded-full transition-all relative",
                 notificationsEnabled ? "bg-blue-600" : "bg-zinc-800"
@@ -357,7 +445,7 @@ export default function Settings({ userData }: { userData: any }) {
                 className="bg-zinc-950 border border-zinc-800 rounded-xl px-3 py-2 text-sm text-white focus:outline-none focus:border-blue-500 transition-all"
               />
             </div>
-            {reminderTime !== userData.reminderTime && (
+            {reminderTime !== profileData.reminderTime && (
               <button 
                 onClick={handleUpdateReminder}
                 disabled={loading}
@@ -370,33 +458,33 @@ export default function Settings({ userData }: { userData: any }) {
         </div>
       </section>
 
-      {/* Account Actions */}
+      {/* Local Data Information */}
       <section className="space-y-4">
-        <h3 className="text-xs font-bold text-zinc-500 uppercase tracking-widest ml-1">Account</h3>
-        <div className="space-y-3">
-          <button 
-            onClick={handleLogout}
-            className="w-full bg-zinc-900/50 border border-zinc-800 hover:bg-zinc-900 transition-all p-5 rounded-3xl flex items-center justify-between group"
-          >
-            <div className="flex items-center gap-4">
-              <div className="p-2 bg-zinc-950 rounded-xl border border-zinc-800">
-                <LogOut className="w-5 h-5 text-red-500" />
-              </div>
-              <span className="text-sm font-bold text-white">Logout</span>
-            </div>
-            <ChevronRight className="w-4 h-4 text-zinc-700 group-hover:text-zinc-500 transition-colors" />
-          </button>
-
-          <div className="bg-zinc-900/20 border border-zinc-800/50 p-6 rounded-3xl flex items-start gap-4">
-            <ShieldCheck className="w-5 h-5 text-green-600 mt-0.5" />
-            <div className="space-y-1">
-              <p className="text-xs font-bold text-zinc-400">Data Security</p>
-              <p className="text-[10px] text-zinc-600 leading-relaxed uppercase tracking-wider">
-                Your data is stored securely in Firebase Firestore. We never share your personal information.
-              </p>
-            </div>
+        <h3 className="text-xs font-bold text-zinc-500 uppercase tracking-widest ml-1">Local Data</h3>
+        <div className="bg-zinc-900/20 border border-zinc-800/50 p-6 rounded-3xl flex items-start gap-4">
+          <ShieldCheck className="w-5 h-5 text-green-600 mt-0.5" />
+          <div className="space-y-1">
+            <p className="text-xs font-bold text-zinc-400">Cloud-synced account data</p>
+            <p className="text-[10px] text-zinc-600 leading-relaxed uppercase tracking-wider">
+              Your profile, habits and reminders are stored in your Supabase account. Notification preferences are saved locally on this device.
+            </p>
           </div>
         </div>
+      </section>
+
+      {/* Logout */}
+      <section className="space-y-3">
+        <button
+          type="button"
+          onClick={handleLogout}
+          className="w-full flex items-center justify-center gap-3 bg-red-600/10 hover:bg-red-600/20 border border-red-600/30 text-red-500 font-bold py-4 rounded-2xl transition-all"
+        >
+          <LogOut className="w-5 h-5" />
+          Logout
+        </button>
+        <p className="text-xs text-zinc-600 text-center">
+          Your profile, habits and progress will be saved when you log out.
+        </p>
       </section>
     </div>
   );

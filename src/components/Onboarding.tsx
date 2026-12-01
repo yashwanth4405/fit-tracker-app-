@@ -1,9 +1,8 @@
 import { useState, useRef } from 'react';
-import { auth, db, handleFirestoreError, OperationType } from '../firebase';
-import { doc, setDoc } from 'firebase/firestore';
 import { motion, AnimatePresence } from 'motion/react';
 import { ArrowRight, Scale, Ruler, Target, Camera, Loader2, User, X, Check } from 'lucide-react';
 import { cn } from '../lib/utils';
+import { supabase } from '../lib/supabaseClient';
 
 export default function Onboarding({ onComplete }: { onComplete: () => void }) {
   const [step, setStep] = useState(1);
@@ -75,42 +74,113 @@ export default function Onboarding({ onComplete }: { onComplete: () => void }) {
   };
 
   const handleComplete = async () => {
-    if (!auth.currentUser) return;
     setLoading(true);
+
     try {
-      const path = `users/${auth.currentUser.uid}`;
-      
+      const {
+        data: { user },
+        error: userError
+      } = await supabase.auth.getUser();
+
+      if (userError || !user) {
+        throw userError || new Error('You must be logged in to save your profile.');
+      }
+
       let finalHeight = parseFloat(data.height);
+
       if (heightUnit === 'ft') {
         const ft = parseFloat(data.heightFt) || 0;
         const inch = parseFloat(data.heightIn) || 0;
-        finalHeight = (ft * 12) + inch; 
+        finalHeight = (ft * 12) + inch;
       }
 
-      try {
-        await setDoc(doc(db, 'users', auth.currentUser.uid), {
-          uid: auth.currentUser.uid,
-          name: data.name,
-          email: auth.currentUser.email || '',
-          phoneNumber: auth.currentUser.phoneNumber || '',
-          weight: parseFloat(data.weight),
-          weightUnit,
-          height: finalHeight,
-          heightUnit,
-          goal: data.goal,
-          photoUrl: data.photoUrl,
-          streak: 0,
-          lastCheckIn: null,
-          reminderTime: '08:00',
-          createdAt: new Date().toISOString()
-        }, { merge: true });
-        onComplete();
-      } catch (fErr) {
-        handleFirestoreError(fErr, OperationType.WRITE, path);
+      // Upload the optional profile photo to the user's private Storage folder.
+      let photoPath: string | null = null;
+      let photoUrl = '';
+
+      if (data.photoUrl) {
+        const photoResponse = await fetch(data.photoUrl);
+        const photoBlob = await photoResponse.blob();
+        const photoFile = new File(
+          [photoBlob],
+          `profile-${Date.now()}.jpg`,
+          { type: 'image/jpeg' }
+        );
+
+        photoPath = `${user.id}/profile/${photoFile.name}`;
+
+        const { error: uploadError } = await supabase.storage
+          .from('habitflow-photos')
+          .upload(photoPath, photoFile, {
+            contentType: 'image/jpeg',
+            upsert: true
+          });
+
+        if (uploadError) throw uploadError;
+
+        const { data: signedPhoto, error: signedUrlError } = await supabase.storage
+          .from('habitflow-photos')
+          .createSignedUrl(photoPath, 60 * 60);
+
+        if (signedUrlError) throw signedUrlError;
+        photoUrl = signedPhoto.signedUrl;
       }
-    } catch (err) {
-      // This catch is for non-firestore errors or if path definition fails
-      console.error(err);
+
+      const userProfile = {
+        name: data.name.trim(),
+        weight: parseFloat(data.weight),
+        weight_unit: weightUnit,
+        height: finalHeight,
+        height_unit: heightUnit,
+        goal: data.goal,
+        photo_path: photoPath,
+        streak: 0,
+        last_check_in: null,
+        reminder_time: '08:00'
+      };
+
+      const { error: profileError } = await supabase
+        .from('profiles')
+        .upsert(
+          {
+            user_id: user.id,
+            ...userProfile
+          },
+          { onConflict: 'user_id' }
+        );
+
+      if (profileError) throw profileError;
+
+      // Keep a lightweight local copy for compatibility with the current app.
+      // The authoritative profile is now stored in Supabase.
+      const localProfile = {
+        name: data.name.trim(),
+        weight: parseFloat(data.weight),
+        weightUnit,
+        height: finalHeight,
+        heightUnit,
+        goal: data.goal,
+        photoUrl,
+        photoPath,
+        streak: 0,
+        lastCheckIn: null,
+        reminderTime: '08:00',
+        createdAt: new Date().toISOString()
+      };
+
+      localStorage.setItem(
+        'habitflow_user_profile',
+        JSON.stringify(localProfile)
+      );
+
+      onComplete();
+    } catch (error) {
+      console.error('Unable to save profile:', error);
+      alert(
+        error instanceof Error
+          ? `Unable to save your profile: ${error.message}`
+          : 'Unable to save your profile. Please try again.'
+      );
     } finally {
       setLoading(false);
     }

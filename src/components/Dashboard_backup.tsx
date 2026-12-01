@@ -1,6 +1,4 @@
 import { useEffect, useMemo, useState } from 'react';
-import { auth, db, handleFirestoreError, OperationType } from '../firebase';
-import { doc, updateDoc } from 'firebase/firestore';
 import { format, startOfWeek, addDays, subDays } from 'date-fns';
 import {
   Activity,
@@ -26,6 +24,7 @@ import {
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import AICoach from './AICoach';
+import { supabase } from '../lib/supabaseClient';
 
 interface Habit {
   id: string;
@@ -70,12 +69,15 @@ const motivations = [
 ];
 
 export default function Dashboard({
-  userData,
+  userData = {},
   setCurrentView
 }: {
   userData: any;
   setCurrentView: (view: any) => void;
 }) {
+  const HABITS_STORAGE_KEY = 'habitflow_habits';
+  const REMINDERS_STORAGE_KEY = 'habitflow_reminders';
+
   const [habits, setHabits] = useState<Habit[]>([]);
   const [loading, setLoading] = useState(true);
 
@@ -89,17 +91,101 @@ export default function Dashboard({
 
   const [isEditingReminders, setIsEditingReminders] = useState(false);
 
+  const [notificationPermission, setNotificationPermission] = useState<
+    NotificationPermission | 'unsupported'
+  >(() => {
+    if (typeof window === 'undefined' || !('Notification' in window)) {
+      return 'unsupported';
+    }
+    return Notification.permission;
+  });
+
+  const requestNotificationPermission = async () => {
+    if (typeof window === 'undefined' || !('Notification' in window)) {
+      setNotificationPermission('unsupported');
+      alert('This browser does not support notifications.');
+      return;
+    }
+
+    try {
+      const permission = await Notification.requestPermission();
+      setNotificationPermission(permission);
+
+      if (permission === 'granted') {
+        new Notification('HabitFlow AI', {
+          body: 'Notifications are enabled successfully!',
+          tag: 'habitflow-permission-test'
+        });
+      }
+    } catch (error) {
+      console.error('Unable to request notification permission:', error);
+    }
+  };
+
   const [reminders, setReminders] = useState({
     water: userData.waterReminder || 'Drink 2L',
     waterTime: userData.waterTime || '10:00',
     gym: userData.gymReminder || '18:00'
   });
 
+  // Browser notifications run while this app tab is open.
+  // Each reminder is sent at most once per user, per reminder, per day.
+  useEffect(() => {
+    if (notificationPermission !== 'granted') return;
+    if (typeof window === 'undefined' || !('Notification' in window)) return;
+
+    const checkReminders = () => {
+      const now = new Date();
+      const currentTime = format(now, 'HH:mm');
+      const dateKey = format(now, 'yyyy-MM-dd');
+
+      const sendOnceToday = (reminderId: string, title: string, body: string) => {
+        const storageKey = `habitflow_notification_local_${dateKey}_${reminderId}`;
+
+        if (localStorage.getItem(storageKey)) return;
+
+        try {
+          new Notification(title, {
+            body,
+            tag: `${reminderId}-${dateKey}`
+          });
+          localStorage.setItem(storageKey, 'sent');
+        } catch (error) {
+          console.error('Unable to show notification:', error);
+        }
+      };
+
+      if (reminders.waterTime === currentTime) {
+        sendOnceToday('water', 'Water Reminder', reminders.water || 'Time to drink water.');
+      }
+
+      if (reminders.gym === currentTime) {
+        sendOnceToday('gym', 'Gym Reminder', 'It is time for your workout session.');
+      }
+
+      habits.forEach((habit) => {
+        if (
+          habit.reminderTime === currentTime &&
+          !habit.completedDates.includes(dateKey)
+        ) {
+          sendOnceToday(
+            `habit-${habit.id}`,
+            `Habit Reminder: ${habit.name}`,
+            `It is time to complete your habit: ${habit.name}.`
+          );
+        }
+      });
+    };
+
+    checkReminders();
+    const intervalId = window.setInterval(checkReminders, 15000);
+
+    return () => window.clearInterval(intervalId);
+  }, [notificationPermission, reminders.water, reminders.waterTime, reminders.gym, habits]);
+
   const [motivation] = useState(
     () => motivations[Math.floor(Math.random() * motivations.length)]
   );
-
-  const userId = auth.currentUser?.uid;
 
   const today = format(new Date(), 'yyyy-MM-dd');
 
@@ -109,56 +195,203 @@ export default function Dashboard({
     weekStartsOn: 1
   });
 
+  // Load this account's habits and reminders from Supabase.
+  // Existing LocalStorage data is copied to the cloud only when the cloud table is empty.
   useEffect(() => {
-    if (!userId) {
-      setLoading(false);
-      return;
-    }
+    let cancelled = false;
+
+    const loadCloudData = async () => {
+      setLoading(true);
+
+      try {
+        const {
+          data: { user },
+          error: userError
+        } = await supabase.auth.getUser();
+
+        if (userError || !user) {
+          throw userError || new Error('You must be logged in.');
+        }
+
+        const { data: cloudHabits, error: habitsError } = await supabase
+          .from('habits')
+          .select('*')
+          .eq('user_id', user.id);
+
+        if (habitsError) throw habitsError;
+
+        let loadedHabits: Habit[] = [];
+
+        if (cloudHabits && cloudHabits.length > 0) {
+          loadedHabits = cloudHabits.map((row: any) => ({
+            id: row.id,
+            name: row.name,
+            completedDates: Array.isArray(row.completed_dates) ? row.completed_dates : [],
+            streak: Number(row.streak || 0),
+            reminderTime: row.reminder_time || undefined,
+            frequency: row.frequency === 'alternative' ? 'alternative' : 'daily'
+          }));
+        } else {
+          let savedHabitsText = localStorage.getItem(HABITS_STORAGE_KEY);
+
+          if (!savedHabitsText) {
+            const legacyKey = Object.keys(localStorage).find((key) =>
+              key.startsWith('habits_v2_')
+            );
+            if (legacyKey) savedHabitsText = localStorage.getItem(legacyKey);
+          }
+
+          if (savedHabitsText) {
+            const localHabits = JSON.parse(savedHabitsText);
+            if (Array.isArray(localHabits)) {
+              loadedHabits = localHabits.map((habit: any) => ({
+                id: /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(habit.id)
+                  ? habit.id
+                  : crypto.randomUUID(),
+                name: String(habit.name || 'Untitled Habit'),
+                completedDates: Array.isArray(habit.completedDates) ? habit.completedDates : [],
+                streak: Number(habit.streak || 0),
+                reminderTime: habit.reminderTime || null,
+                frequency: habit.frequency === 'alternative' ? 'alternative' : 'daily'
+              }));
+            }
+          }
+
+          if (loadedHabits.length === 0) {
+            loadedHabits = [{
+              id: crypto.randomUUID(),
+              name: 'Daily Workout',
+              completedDates: [],
+              streak: 0,
+              reminderTime: '08:00',
+              frequency: 'daily'
+            }];
+          }
+
+          const rowsToInsert = loadedHabits.map((habit) => ({
+            id: habit.id,
+            user_id: user.id,
+            name: habit.name,
+            completed_dates: habit.completedDates,
+            streak: habit.streak,
+            reminder_time: habit.reminderTime || null,
+            frequency: habit.frequency || 'daily'
+          }));
+
+          const { error: migrationError } = await supabase
+            .from('habits')
+            .insert(rowsToInsert);
+
+          if (migrationError) throw migrationError;
+        }
+
+        const { data: cloudReminders, error: remindersError } = await supabase
+          .from('reminders')
+          .select('*')
+          .eq('user_id', user.id)
+          .maybeSingle();
+
+        if (remindersError) throw remindersError;
+
+        let loadedReminders = {
+          water: 'Drink 2L',
+          waterTime: '10:00',
+          gym: '18:00'
+        };
+
+        if (cloudReminders) {
+          loadedReminders = {
+            water: cloudReminders.water || 'Drink 2L',
+            waterTime: cloudReminders.water_time || '10:00',
+            gym: cloudReminders.gym || '18:00'
+          };
+        } else {
+          const savedRemindersText = localStorage.getItem(REMINDERS_STORAGE_KEY);
+          if (savedRemindersText) {
+            try {
+              const oldReminders = JSON.parse(savedRemindersText);
+              loadedReminders = {
+                water: oldReminders.water || loadedReminders.water,
+                waterTime: oldReminders.waterTime || loadedReminders.waterTime,
+                gym: oldReminders.gym || loadedReminders.gym
+              };
+            } catch {
+              // Keep the default reminder values.
+            }
+          }
+
+          const { error: reminderInsertError } = await supabase
+            .from('reminders')
+            .upsert({
+              user_id: user.id,
+              water: loadedReminders.water,
+              water_time: loadedReminders.waterTime,
+              gym: loadedReminders.gym
+            }, { onConflict: 'user_id' });
+
+          if (reminderInsertError) throw reminderInsertError;
+        }
+
+        if (!cancelled) {
+          setHabits(loadedHabits);
+          setReminders(loadedReminders);
+          localStorage.setItem(HABITS_STORAGE_KEY, JSON.stringify(loadedHabits));
+          localStorage.setItem(REMINDERS_STORAGE_KEY, JSON.stringify(loadedReminders));
+        }
+      } catch (error) {
+        console.error('Unable to load habits and reminders from Supabase:', error);
+        if (!cancelled) {
+          alert('Unable to load your habits from the cloud. Please check your connection and refresh.');
+          setHabits([]);
+        }
+      } finally {
+        if (!cancelled) setLoading(false);
+      }
+    };
+
+    void loadCloudData();
+
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const saveHabits = async (updatedHabits: Habit[]) => {
+    setHabits(updatedHabits);
+    localStorage.setItem(HABITS_STORAGE_KEY, JSON.stringify(updatedHabits));
 
     try {
-      const savedHabits = localStorage.getItem(`habits_v2_${userId}`);
+      const {
+        data: { user },
+        error: userError
+      } = await supabase.auth.getUser();
 
-      if (savedHabits) {
-        setHabits(JSON.parse(savedHabits));
-      } else {
-        const defaultHabits: Habit[] = [
-          {
-            id: 'daily-workout',
-            name: 'Daily Workout',
-            completedDates: [],
-            streak: 0,
-            reminderTime: '08:00',
-            frequency: 'daily'
-          }
-        ];
+      if (userError || !user) throw userError || new Error('You must be logged in.');
 
-        setHabits(defaultHabits);
+      if (updatedHabits.length === 0) return;
 
-        localStorage.setItem(
-          `habits_v2_${userId}`,
-          JSON.stringify(defaultHabits)
-        );
-      }
+      const rows = updatedHabits.map((habit) => ({
+        id: habit.id,
+        user_id: user.id,
+        name: habit.name,
+        completed_dates: habit.completedDates,
+        streak: habit.streak,
+        reminder_time: habit.reminderTime || null,
+        frequency: habit.frequency || 'daily'
+      }));
+
+      const { error } = await supabase
+        .from('habits')
+        .upsert(rows, { onConflict: 'id' });
+
+      if (error) throw error;
     } catch (error) {
-      console.error('Unable to load habits:', error);
-      setHabits([]);
+      console.error('Unable to save habits to Supabase:', error);
+      alert('Your habit could not be saved to the cloud. Please try again.');
     }
-
-    setLoading(false);
-  }, [userId]);
-
-  const saveHabits = (updatedHabits: Habit[]) => {
-    if (!userId) return;
-
-    setHabits(updatedHabits);
-
-    localStorage.setItem(
-      `habits_v2_${userId}`,
-      JSON.stringify(updatedHabits)
-    );
   };
 
-  const handleToggleHabit = (habitId: string) => {
+  const handleToggleHabit = async (habitId: string) => {
     const updatedHabits = habits.map((habit) => {
       if (habit.id !== habitId) return habit;
 
@@ -175,11 +408,11 @@ export default function Dashboard({
       };
     });
 
-    saveHabits(updatedHabits);
+    await saveHabits(updatedHabits);
   };
 
-  const handleAddHabit = () => {
-    if (!newHabitName.trim() || !userId) return;
+  const handleAddHabit = async () => {
+    if (!newHabitName.trim()) return;
 
     const newHabit: Habit = {
       id: crypto.randomUUID(),
@@ -190,32 +423,56 @@ export default function Dashboard({
       frequency: newHabitFreq
     };
 
-    saveHabits([...habits, newHabit]);
+    await saveHabits([...habits, newHabit]);
 
     setNewHabitName('');
     setNewHabitTime('08:00');
     setIsAddingHabit(false);
   };
 
-  const handleDeleteHabit = (habitId: string) => {
-    saveHabits(habits.filter((habit) => habit.id !== habitId));
+  const handleDeleteHabit = async (habitId: string) => {
+    const updatedHabits = habits.filter((habit) => habit.id !== habitId);
+    setHabits(updatedHabits);
+    localStorage.setItem(HABITS_STORAGE_KEY, JSON.stringify(updatedHabits));
+
+    try {
+      const { data: { user }, error: userError } = await supabase.auth.getUser();
+      if (userError || !user) throw userError || new Error('You must be logged in.');
+
+      const { error } = await supabase
+        .from('habits')
+        .delete()
+        .eq('id', habitId)
+        .eq('user_id', user.id);
+
+      if (error) throw error;
+    } catch (error) {
+      console.error('Unable to delete habit from Supabase:', error);
+      alert('Unable to delete this habit from the cloud. Please refresh and try again.');
+    }
   };
 
   const handleUpdateReminders = async () => {
-    if (!auth.currentUser) return;
-
-    const path = `users/${auth.currentUser.uid}`;
-
     try {
-      await updateDoc(doc(db, 'users', auth.currentUser.uid), {
-        waterReminder: reminders.water,
-        waterTime: reminders.waterTime,
-        gymReminder: reminders.gym
-      });
+      const { data: { user }, error: userError } = await supabase.auth.getUser();
+      if (userError || !user) throw userError || new Error('You must be logged in.');
 
+      const { error } = await supabase
+        .from('reminders')
+        .upsert({
+          user_id: user.id,
+          water: reminders.water,
+          water_time: reminders.waterTime,
+          gym: reminders.gym
+        }, { onConflict: 'user_id' });
+
+      if (error) throw error;
+
+      localStorage.setItem(REMINDERS_STORAGE_KEY, JSON.stringify(reminders));
       setIsEditingReminders(false);
     } catch (error) {
-      handleFirestoreError(error, OperationType.UPDATE, path);
+      console.error('Unable to save reminders:', error);
+      alert('Unable to save reminders to the cloud. Please try again.');
     }
   };
 
@@ -744,6 +1001,21 @@ export default function Dashboard({
               </h2>
 
               <button
+                type="button"
+                onClick={requestNotificationPermission}
+                disabled={notificationPermission === 'granted'}
+                className="mt-3 rounded-xl bg-blue-600 px-4 py-2 text-sm font-semibold text-white transition hover:bg-blue-500 disabled:cursor-default disabled:bg-green-700"
+              >
+                {notificationPermission === 'granted'
+                  ? 'Notifications Enabled'
+                  : notificationPermission === 'denied'
+                    ? 'Notifications Blocked'
+                    : notificationPermission === 'unsupported'
+                      ? 'Notifications Unsupported'
+                      : 'Enable Notifications'}
+              </button>
+
+              <button
                 onClick={() => setIsEditingReminders(!isEditingReminders)}
                 className="text-blue-400 transition hover:text-blue-300"
               >
@@ -816,8 +1088,8 @@ export default function Dashboard({
                 <ReminderCard
                   icon={<Droplets size={20} />}
                   title="Water"
-                  value={userData.waterReminder || 'Drink 2L'}
-                  time={userData.waterTime || '10:00'}
+                  value={reminders.water}
+                  time={reminders.waterTime}
                   color="blue"
                 />
 
@@ -825,7 +1097,7 @@ export default function Dashboard({
                   icon={<Dumbbell size={20} />}
                   title="Gym"
                   value="Workout Session"
-                  time={userData.gymReminder || '18:00'}
+                  time={reminders.gym}
                   color="purple"
                 />
 
