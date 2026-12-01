@@ -3,16 +3,26 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import Dashboard from './components/Dashboard_backup';
 import { useEffect, useState } from 'react';
+import type { ReactNode } from 'react';
+
 import { auth, db, handleFirestoreError, OperationType } from './firebase';
 import { onAuthStateChanged, User as FirebaseUser } from 'firebase/auth';
-import { doc, getDoc, onSnapshot } from 'firebase/firestore';
+import { doc, onSnapshot } from 'firebase/firestore';
+
 import Auth from './components/Auth';
 import Onboarding from './components/Onboarding';
-import Dashboard from './components/Dashboard';
 import Progress from './components/Progress';
 import Settings from './components/Settings';
-import { Loader2 } from 'lucide-react';
+
+import {
+  Loader2,
+  LayoutDashboard,
+  Camera,
+  Settings as SettingsIcon,
+} from 'lucide-react';
+
 import { motion, AnimatePresence } from 'motion/react';
 
 type View = 'dashboard' | 'progress' | 'settings' | 'onboarding';
@@ -26,11 +36,13 @@ export default function App() {
   useEffect(() => {
     const unsubscribe = onAuthStateChanged(auth, (u) => {
       setUser(u);
+
       if (!u) {
         setLoading(false);
         setUserData(null);
       }
     });
+
     return () => unsubscribe();
   }, []);
 
@@ -38,22 +50,29 @@ export default function App() {
     if (!user) return;
 
     const path = `users/${user.uid}`;
-    const unsubscribe = onSnapshot(doc(db, 'users', user.uid), (docSnap) => {
-      if (docSnap.exists()) {
-        const data = docSnap.data();
-        setUserData(data);
-        if (!data.weight || !data.height) {
+
+    const unsubscribe = onSnapshot(
+      doc(db, 'users', user.uid),
+      (docSnap) => {
+        if (docSnap.exists()) {
+          const data = docSnap.data();
+          setUserData(data);
+
+          if (!data.weight || !data.height) {
+            setCurrentView('onboarding');
+          }
+        } else {
+          setUserData(null);
           setCurrentView('onboarding');
         }
-      } else {
-        setUserData(null);
-        setCurrentView('onboarding');
+
+        setLoading(false);
+      },
+      (error) => {
+        handleFirestoreError(error, OperationType.GET, path);
+        setLoading(false);
       }
-      setLoading(false);
-    }, (error) => {
-      handleFirestoreError(error, OperationType.GET, path);
-      setLoading(false);
-    });
+    );
 
     return () => unsubscribe();
   }, [user]);
@@ -71,84 +90,146 @@ export default function App() {
   }
 
   if (currentView === 'onboarding' || !userData?.weight) {
-    return <Onboarding onComplete={() => setCurrentView('dashboard')} />;
+    return (
+      <Onboarding
+        onComplete={() => setCurrentView('dashboard')}
+      />
+    );
   }
 
   return (
-    <div className="h-screen bg-zinc-950 text-zinc-100 font-sans relative overflow-hidden flex flex-col">
-      {/* Mesh Background */}
+    <div className="h-screen bg-zinc-950 text-zinc-100 font-sans relative overflow-hidden flex">
+
+      {/* Background Effects */}
       <div className="fixed inset-0 z-0 opacity-30 pointer-events-none">
         <div className="absolute top-[-10%] left-[-10%] w-[40%] h-[40%] bg-blue-600/20 rounded-full blur-[120px]" />
         <div className="absolute bottom-[-10%] right-[-10%] w-[40%] h-[40%] bg-purple-600/20 rounded-full blur-[120px]" />
         <div className="absolute top-[20%] right-[10%] w-[30%] h-[30%] bg-blue-400/10 rounded-full blur-[100px]" />
       </div>
 
-      {/* Scrollable Content Area */}
-      <main className="flex-1 overflow-y-auto relative z-10 scroll-smooth">
-        <div className="max-w-md mx-auto flex flex-col min-h-full">
+      {/* Left Sidebar */}
+      <aside className="w-64 shrink-0 h-screen bg-zinc-900/80 border-r border-zinc-800 p-6 flex flex-col relative z-20">
+
+        <div className="flex items-center gap-3 mb-12">
+          <div className="w-10 h-10 rounded-xl bg-blue-600 flex items-center justify-center">
+            <LayoutDashboard className="w-6 h-6 text-white" />
+          </div>
+
+          <div>
+            <h1 className="text-xl font-bold text-white">
+              HabitFlow AI
+            </h1>
+            <p className="text-xs text-zinc-500">
+              Personal Habit Coach
+            </p>
+          </div>
+        </div>
+
+        <p className="text-xs text-zinc-500 uppercase tracking-wider mb-4">
+          Menu
+        </p>
+
+        <nav className="space-y-2">
+
+          <SidebarButton
+            active={currentView === 'dashboard'}
+            onClick={() => setCurrentView('dashboard')}
+            icon={<LayoutDashboard size={20} />}
+            label="Dashboard"
+          />
+
+          <SidebarButton
+            active={currentView === 'progress'}
+            onClick={() => setCurrentView('progress')}
+            icon={<Camera size={20} />}
+            label="Progress"
+          />
+
+          <SidebarButton
+            active={currentView === 'settings'}
+            onClick={() => setCurrentView('settings')}
+            icon={<SettingsIcon size={20} />}
+            label="Settings"
+          />
+
+        </nav>
+
+        <div className="mt-auto border-t border-zinc-800 pt-5">
+          <p className="text-xs text-zinc-500">
+            Powered by Gemini AI
+          </p>
+          <p className="text-sm text-zinc-400 mt-1">
+            Build better habits.
+          </p>
+        </div>
+
+      </aside>
+
+      {/* Main Content */}
+      <main className="flex-1 min-w-0 overflow-y-auto relative z-10 scroll-smooth">
+
+        <div className="max-w-7xl mx-auto min-h-full p-6 md:p-10">
+
           <AnimatePresence mode="wait">
+
             <motion.div
               key={currentView}
               initial={{ opacity: 0, y: 10 }}
               animate={{ opacity: 1, y: 0 }}
               exit={{ opacity: 0, y: -10 }}
               transition={{ duration: 0.2 }}
-              className="px-6 pt-12 pb-32"
+              className="min-h-full"
             >
-              {currentView === 'dashboard' && <Dashboard userData={userData} setCurrentView={setCurrentView} />}
+
+              {currentView === 'dashboard' && (
+                <Dashboard
+                userData={userData}
+                setCurrentView={setCurrentView}
+              />
+              )}
+
               {currentView === 'progress' && <Progress />}
-              {currentView === 'settings' && <Settings userData={userData} />}
+
+              {currentView === 'settings' && (
+                <Settings userData={userData} />
+              )}
+
             </motion.div>
+
           </AnimatePresence>
+
         </div>
+
       </main>
 
-      {/* Bottom Navigation */}
-      <nav className="fixed bottom-0 left-0 right-0 bg-zinc-900/90 backdrop-blur-xl border-t border-zinc-800 px-6 py-4 z-50 shadow-[0_-10px_40px_rgba(0,0,0,0.5)]">
-        <div className="max-w-md mx-auto flex justify-around items-center">
-          <NavButton 
-            active={currentView === 'dashboard'} 
-            onClick={() => setCurrentView('dashboard')}
-            icon={<DashboardIcon />}
-            label="Home"
-          />
-          <NavButton 
-            active={currentView === 'progress'} 
-            onClick={() => setCurrentView('progress')}
-            icon={<ProgressIcon />}
-            label="Progress"
-          />
-          <NavButton 
-            active={currentView === 'settings'} 
-            onClick={() => setCurrentView('settings')}
-            icon={<SettingsIcon />}
-            label="Settings"
-          />
-        </div>
-      </nav>
     </div>
   );
 }
 
-function NavButton({ active, onClick, icon, label }: { active: boolean, onClick: () => void, icon: React.ReactNode, label: string }) {
+function SidebarButton({
+  active,
+  onClick,
+  icon,
+  label,
+}: {
+  active: boolean;
+  onClick: () => void;
+  icon: ReactNode;
+  label: string;
+}) {
   return (
-    <button 
+    <button
       onClick={onClick}
-      className={cn(
-        "flex flex-col items-center gap-1 transition-colors",
-        active ? "text-blue-500" : "text-zinc-500 hover:text-zinc-300"
-      )}
+      className={`w-full flex items-center gap-3 px-4 py-3 rounded-xl transition-colors ${
+        active
+          ? 'bg-blue-600 text-white'
+          : 'text-zinc-400 hover:bg-zinc-800 hover:text-white'
+      }`}
     >
       {icon}
-      <span className="text-[10px] font-medium uppercase tracking-wider">{label}</span>
+      <span className="font-medium text-sm">
+        {label}
+      </span>
     </button>
   );
 }
-
-import { LayoutDashboard, Camera, Settings as SettingsIconLucide, User } from 'lucide-react';
-import { cn } from './lib/utils';
-
-const DashboardIcon = () => <LayoutDashboard className="w-6 h-6" />;
-const ProgressIcon = () => <Camera className="w-6 h-6" />;
-const SettingsIcon = () => <SettingsIconLucide className="w-6 h-6" />;
-
