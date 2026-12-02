@@ -195,7 +195,7 @@ export default function Auth({ onAuthenticated }: AuthProps) {
           </div>
 
           <h1 className="text-3xl font-bold text-white tracking-tight">
-            HabitFlow AI
+            HabitPilot AI
           </h1>
 
           <p className="text-zinc-500 mt-2 text-center">

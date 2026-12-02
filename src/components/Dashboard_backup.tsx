@@ -61,7 +61,7 @@ const calculateStreak = (completedDates: string[]) => {
 };
 
 const motivations = [
-  'Small steps every day lead to big changes.',
+  'Small steps every day lead to big changes.', 'HabitPilot AI',
   'Consistency is more important than perfection.',
   'Your future self will thank you for starting today.',
   'Build habits. Build discipline. Build your future.',
@@ -75,8 +75,8 @@ export default function Dashboard({
   userData: any;
   setCurrentView: (view: any) => void;
 }) {
-  const HABITS_STORAGE_KEY = 'habitflow_habits';
-  const REMINDERS_STORAGE_KEY = 'habitflow_reminders';
+  const HABITS_STORAGE_KEY = 'HabitPilot AI_habits';
+  const REMINDERS_STORAGE_KEY = 'HabitPilot AI_reminders';
 
   const [habits, setHabits] = useState<Habit[]>([]);
   const [loading, setLoading] = useState(true);
@@ -112,9 +112,9 @@ export default function Dashboard({
       setNotificationPermission(permission);
 
       if (permission === 'granted') {
-        new Notification('HabitFlow AI', {
+        new Notification(' AI', {
           body: 'Notifications are enabled successfully!',
-          tag: 'habitflow-permission-test'
+          tag: 'HabitPilot AI-permission-test'
         });
       }
     } catch (error) {
@@ -140,7 +140,7 @@ export default function Dashboard({
       const dateKey = format(now, 'yyyy-MM-dd');
 
       const sendOnceToday = (reminderId: string, title: string, body: string) => {
-        const storageKey = `habitflow_notification_local_${dateKey}_${reminderId}`;
+        const storageKey = `HabitPilot AI_notification_local_${dateKey}_${reminderId}`;
 
         if (localStorage.getItem(storageKey)) return;
 
@@ -1252,7 +1252,7 @@ export default function Dashboard({
       <footer className="border-t border-zinc-800 py-6 text-center">
 
         <p className="text-xs text-zinc-600">
-          HabitFlow AI · Build better habits, one day at a time.
+          HabitPilot AI AI · Build better habits, one day at a time.
         </p>
 
       </footer>

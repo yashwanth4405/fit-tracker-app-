@@ -25,7 +25,7 @@ export default function Settings({ userData }: { userData: any }) {
   const [loading, setLoading] = useState(false);
   const [reminderTime, setReminderTime] = useState(profileData.reminderTime || '08:00');
   const [notificationsEnabled, setNotificationsEnabled] = useState(() => {
-    return localStorage.getItem('habitflow_notifications_enabled') !== 'false';
+    return localStorage.getItem('HabitPilot AI_notifications_enabled') !== 'false';
   });
   
   const [isEditingProfile, setIsEditingProfile] = useState(false);
@@ -74,16 +74,16 @@ export default function Settings({ userData }: { userData: any }) {
 
   const publishProfileUpdate = (updates: Record<string, any>) => {
     const updatedProfile = { ...profileData, ...updates };
-    localStorage.setItem('habitflow_user_profile', JSON.stringify(updatedProfile));
+    localStorage.setItem('HabitPilot AI_user_profile', JSON.stringify(updatedProfile));
     setProfileData(updatedProfile);
     window.dispatchEvent(
-      new CustomEvent('habitflow-profile-updated', { detail: updatedProfile })
+      new CustomEvent('HabitPilot AI-profile-updated', { detail: updatedProfile })
     );
   };
 
   const getSignedPhotoUrl = async (photoPath: string) => {
     const { data, error } = await supabase.storage
-      .from('habitflow-photos')
+      .from('HabitPilot AI-photos')
       .createSignedUrl(photoPath, 60 * 60);
     if (error) throw error;
     return data.signedUrl;
@@ -104,7 +104,7 @@ export default function Settings({ userData }: { userData: any }) {
     const photoPath = `${user.id}/profile/${crypto.randomUUID()}.${extension}`;
 
     const { error: uploadError } = await supabase.storage
-      .from('habitflow-photos')
+      .from('HabitPilot AI-photos')
       .upload(photoPath, file, { contentType: file.type, upsert: false });
     if (uploadError) throw uploadError;
 
@@ -216,7 +216,7 @@ export default function Settings({ userData }: { userData: any }) {
   const handleNotificationToggle = () => {
     setNotificationsEnabled((enabled) => {
       const nextValue = !enabled;
-      localStorage.setItem('habitflow_notifications_enabled', String(nextValue));
+      localStorage.setItem('hHabitPilot AI_notifications_enabled', String(nextValue));
       return nextValue;
     });
   };

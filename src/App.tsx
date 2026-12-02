@@ -76,7 +76,7 @@ export default function App() {
     let profileRow = cloudProfile as ProfileRow | null;
 
     if (!profileRow) {
-      const savedProfileText = localStorage.getItem("habitflow_user_profile");
+      const savedProfileText = localStorage.getItem("HabitPilot AI_user_profile");
 
       if (!savedProfileText) {
         setUserData(null);
@@ -104,7 +104,7 @@ export default function App() {
         photoPath = `${userId}/profile/${photoFile.name}`;
 
         const { error: uploadError } = await supabase.storage
-          .from("habitflow-photos")
+          .from("HabitPilot AI-photos")
           .upload(photoPath, photoFile, {
             contentType: photoFile.type,
             upsert: true,
@@ -141,7 +141,7 @@ export default function App() {
 
     if (profileRow.photo_path) {
       const { data: signedPhoto, error: signedUrlError } = await supabase.storage
-        .from("habitflow-photos")
+        .from("HabitPilot AI-photos")
         .createSignedUrl(profileRow.photo_path, 60 * 60);
 
       if (signedUrlError) {
@@ -160,7 +160,7 @@ export default function App() {
 
     // Cache only for compatibility with existing components during migration.
     localStorage.setItem(
-      "habitflow_user_profile",
+      "HabitPilot AI_user_profile",
       JSON.stringify(normalizedProfile)
     );
   };
@@ -187,7 +187,7 @@ export default function App() {
         await loadProfile(newSession.user.id);
 
         if (active) {
-          const savedView = localStorage.getItem("habitflow_current_view");
+          const savedView = localStorage.getItem("HabitPilot AI_current_view");
           if (
             savedView === "dashboard" ||
             savedView === "progress" ||
@@ -240,7 +240,7 @@ export default function App() {
       currentView !== "onboarding" &&
       session?.user?.id
     ) {
-      localStorage.setItem("habitflow_current_view", currentView);
+      localStorage.setItem("HabitPilot AI_current_view", currentView);
     }
   }, [currentView, session]);
 
@@ -249,7 +249,7 @@ export default function App() {
       <div className="min-h-screen bg-zinc-950 flex items-center justify-center">
         <div className="text-center">
           <div className="w-10 h-10 border-4 border-blue-500 border-t-transparent rounded-full animate-spin mx-auto mb-4" />
-          <p className="text-zinc-400">Loading HabitFlow AI...</p>
+          <p className="text-zinc-400">Loading HabitPilot AI AI...</p>
         </div>
       </div>
     );
@@ -292,7 +292,7 @@ export default function App() {
           </div>
 
           <div>
-            <h1 className="text-xl font-bold text-white">HabitFlow AI</h1>
+            <h1 className="text-xl font-bold text-white">HabitPilot AI AI</h1>
             <p className="text-xs text-zinc-500">Personal Habit Coach</p>
           </div>
         </div>

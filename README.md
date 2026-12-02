@@ -1,6 +1,5 @@
-# 🚀 Fit Tracker App
-
-A modern habit tracking web app to help users build consistency and improve productivity.
+# HabitPilot AI
+### Your Personal AI Habit & Lifestyle Coach
 
 ---
 

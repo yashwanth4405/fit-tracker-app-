@@ -49,7 +49,7 @@ export default function AICoach() {
       <div className="mb-5 flex items-center gap-3">
         <Sparkles className="text-purple-400" size={25} />
         <h2 className="text-xl font-bold text-white">
-          HabitFlow AI Coach
+         HabitPilot  AI Coach
         </h2>
       </div>
 

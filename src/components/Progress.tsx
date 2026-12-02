@@ -27,8 +27,8 @@ interface Habit {
   completedDates: string[];
 }
 
-const PHOTOS_STORAGE_KEY = 'habitflow_progress_photos';
-const HABITS_STORAGE_KEY = 'habitflow_habits';
+const PHOTOS_STORAGE_KEY = 'HabitPilot AI_progress_photos';
+const HABITS_STORAGE_KEY = 'HabitPilot AI_habits';
 
 export default function Progress() {
   const [photos, setPhotos] = useState<ProgressPhoto[]>([]);

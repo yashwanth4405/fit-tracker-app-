@@ -86,7 +86,7 @@ async function generateAIResponse(message) {
       const response = await ai.models.generateContent({
         // Keep the current model for this test.
          model: "gemini-3.6-flash",
-        contents: `You are HabitFlow AI, a friendly personal habit coach.
+        contents: `You are HabitPilot AI AI, a friendly personal habit coach.
 
 Help users:
 - Build healthy daily habits.
@@ -136,7 +136,7 @@ User message: ${message}`,
 app.get("/", (req, res) => {
   res.json({
     success: true,
-    message: "HabitFlow AI backend is running!",
+    message: "HabitPilot AI AI backend is running!",
   });
 });
 
@@ -203,6 +203,6 @@ app.use((req, res) => {
 
 app.listen(PORT, () => {
   console.log(
-    `HabitFlow AI backend running at http://localhost:${PORT}`
+    `HabitPilot AI AI backend running at http://localhost:${PORT}`
   );
 });

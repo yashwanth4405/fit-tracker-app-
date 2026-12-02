@@ -110,7 +110,7 @@ export default function Onboarding({ onComplete }: { onComplete: () => void }) {
         photoPath = `${user.id}/profile/${photoFile.name}`;
 
         const { error: uploadError } = await supabase.storage
-          .from('habitflow-photos')
+          .from('HabitPilot AI-photos')
           .upload(photoPath, photoFile, {
             contentType: 'image/jpeg',
             upsert: true
@@ -119,7 +119,7 @@ export default function Onboarding({ onComplete }: { onComplete: () => void }) {
         if (uploadError) throw uploadError;
 
         const { data: signedPhoto, error: signedUrlError } = await supabase.storage
-          .from('habitflow-photos')
+          .from('HabitPilot AI-photos')
           .createSignedUrl(photoPath, 60 * 60);
 
         if (signedUrlError) throw signedUrlError;
@@ -169,7 +169,7 @@ export default function Onboarding({ onComplete }: { onComplete: () => void }) {
       };
 
       localStorage.setItem(
-        'habitflow_user_profile',
+        'HabitPilot AI_user_profile',
         JSON.stringify(localProfile)
       );
 
