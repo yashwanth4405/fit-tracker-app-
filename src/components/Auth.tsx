@@ -199,7 +199,7 @@ export default function Auth({ onAuthenticated }: AuthProps) {
           </h1>
 
           <p className="text-zinc-500 mt-2 text-center">
-            Simple habits. Real results.
+            Simple habits. Real results
           </p>
         </div>
 
