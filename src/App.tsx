@@ -61,7 +61,6 @@ export default function App() {
   const [currentView, setCurrentView] = useState<View>("dashboard");
 
   // Load the signed-in user's profile from Supabase.
-  // If this account has no cloud profile yet, migrate its existing local profile once.
   const loadProfile = async (userId: string) => {
     const { data: cloudProfile, error: fetchError } = await supabase
       .from("profiles")
@@ -76,65 +75,8 @@ export default function App() {
     let profileRow = cloudProfile as ProfileRow | null;
 
     if (!profileRow) {
-      const savedProfileText = localStorage.getItem("HabitPilot AI_user_profile");
-
-      if (!savedProfileText) {
-        setUserData(null);
-        return;
-      }
-
-      const savedProfile = JSON.parse(savedProfileText);
-
-      // Preserve a legacy local profile by copying it to this user's cloud profile.
-      let photoPath: string | null = savedProfile.photoPath ?? null;
-
-      if (
-        !photoPath &&
-        typeof savedProfile.photoUrl === "string" &&
-        savedProfile.photoUrl.startsWith("data:image/")
-      ) {
-        const photoResponse = await fetch(savedProfile.photoUrl);
-        const photoBlob = await photoResponse.blob();
-        const photoFile = new File(
-          [photoBlob],
-          `profile-migrated-${Date.now()}.jpg`,
-          { type: photoBlob.type || "image/jpeg" }
-        );
-
-        photoPath = `${userId}/profile/${photoFile.name}`;
-
-        const { error: uploadError } = await supabase.storage
-          .from("HabitPilot AI-photos")
-          .upload(photoPath, photoFile, {
-            contentType: photoFile.type,
-            upsert: true,
-          });
-
-        if (uploadError) throw uploadError;
-      }
-
-      const profileToSave = {
-        user_id: userId,
-        name: savedProfile.name ?? "",
-        weight: Number(savedProfile.weight),
-        weight_unit: savedProfile.weightUnit ?? "kg",
-        height: Number(savedProfile.height),
-        height_unit: savedProfile.heightUnit ?? "cm",
-        goal: savedProfile.goal ?? "",
-        photo_path: photoPath,
-        streak: Number(savedProfile.streak ?? 0),
-        last_check_in: savedProfile.lastCheckIn ?? null,
-        reminder_time: savedProfile.reminderTime ?? "08:00",
-      };
-
-      const { data: insertedProfile, error: insertError } = await supabase
-        .from("profiles")
-        .upsert(profileToSave, { onConflict: "user_id" })
-        .select("*")
-        .single();
-
-      if (insertError) throw insertError;
-      profileRow = insertedProfile as ProfileRow;
+      setUserData(null);
+      return;
     }
 
     let signedPhotoUrl = "";

@@ -195,8 +195,8 @@ export default function Dashboard({
     weekStartsOn: 1
   });
 
-  // Load this account's habits and reminders from Supabase.
-  // Existing LocalStorage data is copied to the cloud only when the cloud table is empty.
+  // Load only this signed-in user's habits and reminders from Supabase.
+  // Never copy shared browser LocalStorage data between accounts.
   useEffect(() => {
     let cancelled = false;
 
@@ -204,85 +204,47 @@ export default function Dashboard({
       setLoading(true);
 
       try {
-        const {
-          data: { user },
-          error: userError
-        } = await supabase.auth.getUser();
-
-        if (userError || !user) {
-          throw userError || new Error('You must be logged in.');
-        }
+        const { data: { user }, error: userError } = await supabase.auth.getUser();
+        if (userError || !user) throw userError || new Error('You must be logged in.');
 
         const { data: cloudHabits, error: habitsError } = await supabase
           .from('habits')
           .select('*')
           .eq('user_id', user.id);
-
         if (habitsError) throw habitsError;
 
-        let loadedHabits: Habit[] = [];
+        let loadedHabits: Habit[] = (cloudHabits || []).map((row: any) => ({
+          id: row.id,
+          name: row.name,
+          completedDates: Array.isArray(row.completed_dates) ? row.completed_dates : [],
+          streak: Number(row.streak || 0),
+          reminderTime: row.reminder_time || undefined,
+          frequency: row.frequency === 'alternative' ? 'alternative' : 'daily'
+        }));
 
-        if (cloudHabits && cloudHabits.length > 0) {
-          loadedHabits = cloudHabits.map((row: any) => ({
-            id: row.id,
-            name: row.name,
-            completedDates: Array.isArray(row.completed_dates) ? row.completed_dates : [],
-            streak: Number(row.streak || 0),
-            reminderTime: row.reminder_time || undefined,
-            frequency: row.frequency === 'alternative' ? 'alternative' : 'daily'
-          }));
-        } else {
-          let savedHabitsText = localStorage.getItem(HABITS_STORAGE_KEY);
-
-          if (!savedHabitsText) {
-            const legacyKey = Object.keys(localStorage).find((key) =>
-              key.startsWith('habits_v2_')
-            );
-            if (legacyKey) savedHabitsText = localStorage.getItem(legacyKey);
-          }
-
-          if (savedHabitsText) {
-            const localHabits = JSON.parse(savedHabitsText);
-            if (Array.isArray(localHabits)) {
-              loadedHabits = localHabits.map((habit: any) => ({
-                id: /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(habit.id)
-                  ? habit.id
-                  : crypto.randomUUID(),
-                name: String(habit.name || 'Untitled Habit'),
-                completedDates: Array.isArray(habit.completedDates) ? habit.completedDates : [],
-                streak: Number(habit.streak || 0),
-                reminderTime: habit.reminderTime || null,
-                frequency: habit.frequency === 'alternative' ? 'alternative' : 'daily'
-              }));
-            }
-          }
-
-          if (loadedHabits.length === 0) {
-            loadedHabits = [{
-              id: crypto.randomUUID(),
-              name: 'Daily Workout',
-              completedDates: [],
-              streak: 0,
-              reminderTime: '08:00',
-              frequency: 'daily'
-            }];
-          }
-
-          const rowsToInsert = loadedHabits.map((habit) => ({
-            id: habit.id,
-            user_id: user.id,
-            name: habit.name,
-            completed_dates: habit.completedDates,
-            streak: habit.streak,
-            reminder_time: habit.reminderTime || null,
-            frequency: habit.frequency || 'daily'
-          }));
-
-          const { error: migrationError } = await supabase
+        // Create a starter habit for a new account; do not import another user's local habits.
+        if (loadedHabits.length === 0) {
+          const { data: insertedHabit, error: insertHabitError } = await supabase
             .from('habits')
-            .insert(rowsToInsert);
-
-          if (migrationError) throw migrationError;
+            .insert({
+              user_id: user.id,
+              name: 'Daily Workout',
+              completed_dates: [],
+              streak: 0,
+              reminder_time: '08:00',
+              frequency: 'daily'
+            })
+            .select('*')
+            .single();
+          if (insertHabitError) throw insertHabitError;
+          loadedHabits = [{
+            id: insertedHabit.id,
+            name: insertedHabit.name,
+            completedDates: Array.isArray(insertedHabit.completed_dates) ? insertedHabit.completed_dates : [],
+            streak: Number(insertedHabit.streak || 0),
+            reminderTime: insertedHabit.reminder_time || undefined,
+            frequency: insertedHabit.frequency === 'alternative' ? 'alternative' : 'daily'
+          }];
         }
 
         const { data: cloudReminders, error: remindersError } = await supabase
@@ -290,45 +252,23 @@ export default function Dashboard({
           .select('*')
           .eq('user_id', user.id)
           .maybeSingle();
-
         if (remindersError) throw remindersError;
 
-        let loadedReminders = {
-          water: 'Drink 2L',
-          waterTime: '10:00',
-          gym: '18:00'
+        const loadedReminders = {
+          water: cloudReminders?.water || 'Drink 2L',
+          waterTime: cloudReminders?.water_time || '10:00',
+          gym: cloudReminders?.gym || '18:00'
         };
 
-        if (cloudReminders) {
-          loadedReminders = {
-            water: cloudReminders.water || 'Drink 2L',
-            waterTime: cloudReminders.water_time || '10:00',
-            gym: cloudReminders.gym || '18:00'
-          };
-        } else {
-          const savedRemindersText = localStorage.getItem(REMINDERS_STORAGE_KEY);
-          if (savedRemindersText) {
-            try {
-              const oldReminders = JSON.parse(savedRemindersText);
-              loadedReminders = {
-                water: oldReminders.water || loadedReminders.water,
-                waterTime: oldReminders.waterTime || loadedReminders.waterTime,
-                gym: oldReminders.gym || loadedReminders.gym
-              };
-            } catch {
-              // Keep the default reminder values.
-            }
-          }
-
+        if (!cloudReminders) {
           const { error: reminderInsertError } = await supabase
             .from('reminders')
-            .upsert({
+            .insert({
               user_id: user.id,
               water: loadedReminders.water,
               water_time: loadedReminders.waterTime,
               gym: loadedReminders.gym
-            }, { onConflict: 'user_id' });
-
+            });
           if (reminderInsertError) throw reminderInsertError;
         }
 
@@ -341,7 +281,7 @@ export default function Dashboard({
       } catch (error) {
         console.error('Unable to load habits and reminders from Supabase:', error);
         if (!cancelled) {
-          alert('Unable to load your habits from the cloud. Please check your connection and refresh.');
+          alert('Unable to load your habits from the cloud. Open the browser console (F12) and share the red error message.');
           setHabits([]);
         }
       } finally {
@@ -350,10 +290,7 @@ export default function Dashboard({
     };
 
     void loadCloudData();
-
-    return () => {
-      cancelled = true;
-    };
+    return () => { cancelled = true; };
   }, []);
 
   const saveHabits = async (updatedHabits: Habit[]) => {
